@@ -282,6 +282,27 @@ describe("LlamafileSupervisor.stop", () => {
 	});
 });
 
+// ===== detach =====
+
+describe("LlamafileSupervisor.detach", () => {
+	it("clears tracking without sending signals", async () => {
+		const h = buildHarness({
+			initialProbe: [{ status: 200, body: { data: [{ id: "m1" }] } }],
+		});
+		await h.supervisor.start(baseModel);
+		h.supervisor.detach();
+		expect(h.fakeProc.signalsReceived).toEqual([]);
+		expect(h.supervisor.current()).toBeNull();
+		expect(h.logSink.ended).toBe(true);
+	});
+
+	it("is a no-op when no record is tracked", () => {
+		const h = buildHarness({});
+		expect(() => h.supervisor.detach()).not.toThrow();
+		expect(h.supervisor.current()).toBeNull();
+	});
+});
+
 // ===== adopt =====
 
 describe("LlamafileSupervisor.adopt", () => {

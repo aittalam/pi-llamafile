@@ -336,6 +336,22 @@ export class LlamafileSupervisor {
 	}
 
 	/**
+	 * Drop tracking of the current record without sending any signals.
+	 *
+	 * Used by the extension for non-quit `session_shutdown` reasons (§5.6.2):
+	 * the OS process keeps running, the next extension instance re-adopts it
+	 * via `session_start` -> probe match. The log stream is closed.
+	 *
+	 * Safe to call when no record is tracked (no-op).
+	 */
+	detach(): void {
+		const rec = this.record;
+		if (!rec) return;
+		this.record = null;
+		rec.logSink?.end();
+	}
+
+	/**
 	 * Stop the tracked process.
 	 *
 	 * - Adopted records: just clear tracking (no signals sent).
