@@ -1,56 +1,81 @@
-# LlamaFiles Provider Extension
+# Llamafiles provider extension for pi
 
-A pi extension that manages llamafile model servers. Each llamafile is a self-contained executable that runs its own OpenAI-compatible API server on `localhost:8080`. Since only one llamafile can run on a given port at a time, this extension handles starting and stopping processes when you switch models.
+A pi extension that supervises locally-run llamafile-style model servers
+(or any OpenAI-compatible server you can launch from a binary). It
+registers a `llamafiles` provider with pi, starts the configured binary
+when you pick one of its models, and stops it when you switch away or
+quit.
+
+## Status
+
+Implementation complete; covered by 56 automated tests (45 unit + 11
+integration via SDK + 2 RPC).
+
+See [`SPECS.md`](SPECS.md) for the behavioral contract, [`PLAN.md`](PLAN.md)
+for the implementation plan, and [`NOTES.md`](NOTES.md) for the pi API
+findings that informed the design.
 
 ## Features
 
-- **Automatic process management** — starts the llamafile when you select a model via `/model`
-- **Stops old process on switch** — only one server runs at a time on port 8080
-- **Health checks** — verifies the server is responsive before reporting ready
-- **Cleanup on exit** — stops the process on `session_shutdown`
-- **Status command** — `/llamafiles` shows what's running
+- **Process supervision** — starts the configured binary on `/model`,
+  waits for `/v1/models` to respond, then reports ready. One process per
+  pi session.
+- **Per-model port** — each model declares its own `port`; pi sends
+  requests there. Default `8080`.
+- **`{{port}}` substitution in `args`** — `port` is the single source of
+  truth; reference it in your binary's arg list as `{{port}}`.
+- **Adoption** — if a compatible server is already running on the port,
+  pi adopts it instead of spawning a duplicate.
+- **Foreign-port safety** — if a different server holds the port, pi
+  surfaces the conflict and tells you to free it manually. It never kills
+  processes it did not start.
+- **Quit prompt** — when you exit pi while it owns a running process,
+  you get a 10s "Stop llamafile?" confirm (default Yes).
+- **Transparent reload** — `/reload` does **not** prompt; the process
+  keeps running and the freshly loaded extension instance re-adopts it.
+- **Cleanup-by-design** — adopted processes are never stopped without
+  your consent.
 
 ## Installation
 
-Copy the extension to your pi extensions directory:
+Auto-discovery: place the extension at one of pi's discovered paths
+(`~/.pi/agent/extensions/llamafiles/`, `.pi/extensions/llamafiles/`, or
+an explicit path in your `~/.pi/agent/settings.json` `"extensions"` array).
+Run `npm install` inside the extension directory so dependencies resolve.
 
 ```bash
-cp -r ~/pi-extensions/llamafiles ~/.pi/extensions/llamafiles
+cd ~/.pi/agent/extensions/llamafiles
+npm install
 ```
 
-It will be auto-discovered on next pi startup (or use `/reload`).
+Use `/reload` from a running pi session, or restart pi, to pick up changes.
 
 ## Configuration
 
-Define your llamafile models in `~/.pi/agent/models.json`:
+Define your llamafile models in `~/.pi/agent/models.json` under the
+`llamafiles` provider:
 
-```json
+```jsonc
 {
   "providers": {
     "llamafiles": {
-      "baseUrl": "http://localhost:8080/v1",
-      "api": "openai-completions",
-      "apiKey": "whatever",
       "models": [
         {
-          "id": "Qwen3.5-27B-Q5_K_S",
-          "name": "Qwen3.5-27B",
-          "command": "/path/to/Qwen3.5-27B-Q5_K_S.llamafile",
-          "args": ["--server", "--jinja"],
-          "reasoning": true,
+          "id": "qwen3-9b",
+          "name": "Qwen3 9B",
+          "command": "sh",
+          "args": [
+            "/path/to/qwen3-9b.llamafile",
+            "--server",
+            "--port",
+            "{{port}}",
+            "--jinja"
+          ],
+          "port": 8080,
+          "reasoning": false,
           "input": ["text"],
-          "contextWindow": 262144,
-          "maxTokens": 8192
-        },
-        {
-          "id": "gemma-4-26B-A4B",
-          "name": "gemma-4-26B-A4B",
-          "command": "/path/to/llamafile",
-          "args": ["-m", "/path/to/model.gguf", "--server", "--jinja"],
-          "reasoning": true,
-          "input": ["text", "image"],
-          "contextWindow": 262144,
-          "maxTokens": 8192
+          "contextWindow": 32768,
+          "maxTokens": 4096
         }
       ]
     }
@@ -58,52 +83,63 @@ Define your llamafile models in `~/.pi/agent/models.json`:
 }
 ```
 
-### Model fields
+Optional per-model fields beyond pi's standard set:
 
-| Field | Required | Default | Description |
-|-------|----------|---------|-------------|
-| `id` | Yes | — | Unique model identifier |
-| `name` | No | `id` | Display name |
-| `command` | Yes | — | Path to llamafile executable (or `llamafile` binary) |
-| `args` | No | `[]` | Arguments (e.g., `["--server", "--jinja"]` or `["-m", "model.gguf", "--server"]`) |
-| `reasoning` | No | `false` | Model supports extended thinking |
-| `input` | No | `["text"]` | `["text"]` or `["text", "image"]` |
-| `contextWindow` | No | `131072` | Context window in tokens |
-| `maxTokens` | No | `8192` | Max output tokens |
+| Field     | Description                                          |
+|-----------|------------------------------------------------------|
+| `command` | Executable to spawn. Required.                        |
+| `args`    | Argument list. `{{port}}` is substituted at spawn.    |
+| `port`    | TCP port the server listens on. Default `8080`.       |
+| `env`     | Extra environment variables for the spawned process.  |
+| `cwd`     | Working directory for the spawned process.            |
+
+See [`SPECS.md` §3.2](SPECS.md) for the complete schema and defaults.
 
 ## Usage
 
-1. Start pi (the extension loads automatically from `~/.pi/extensions/llamafiles`)
-2. Use `/model` and select a llamafile model
-3. The extension starts the server, waits for it to be ready, then you can chat
+1. `pi --list-models` should show your llamafile models under
+   the `llamafiles` provider.
+2. Use `/model` to pick one. The extension spawns the binary, waits
+   for readiness, and reports `<name> is ready`.
+3. Switch with `/model` again. The current process is stopped and the
+   new one started.
+4. Switch to any non-llamafile model: the running llamafile is stopped.
+5. `/quit` (or `Ctrl+D`): prompted to stop the running llamafile. Default
+   Yes.
+6. `/llamafiles`: prints the current state.
 
-Switch models with `/model` — the old process is stopped and the new one started.
-
-Check status with `/llamafiles`.
-
-## Troubleshooting
-
-### Model not starting
-
-Ensure the executable is runnable:
-
-```bash
-chmod +x /path/to/model.llamafile
-# Test manually:
-/path/to/model.llamafile --server --jinja &
-curl http://localhost:8080/v1/models
-```
-
-### Port 8080 already in use
-
-Kill the existing process:
+## Development
 
 ```bash
-kill $(lsof -t -i:8080)
+npm install        # install dev deps
+npm test           # 56 tests, unit + integration
+npm run test:unit  # 45 unit tests, sub-second
+npm run dev        # pi -e . — smoke-load against your real HOME
 ```
 
-### Manual cleanup after crash
+Logs from spawned binaries are appended to `~/.pi/llamafile_logs/<modelId>.log`.
 
-```bash
-pkill -f llamafile
+## Layout
+
 ```
+SPECS.md          # behavioral contract (single source of truth)
+PLAN.md           # implementation plan
+NOTES.md          # pi API findings
+index.ts          # thin wiring: events, commands
+src/
+  config.ts       # models.json loader
+  template.ts     # {{port}} substitution
+  process.ts      # LlamafileSupervisor
+  log.ts          # file log streams
+  notify.ts       # notification text
+  types.ts        # shared types
+tests/
+  unit/           # 3 files, 45 tests
+  integration/    # 13 files, SDK + RPC
+  helpers/        # fake-server, harnesses, port allocator
+  MANUAL.md       # checklist for things automation cannot reach
+```
+
+## License
+
+MIT.
