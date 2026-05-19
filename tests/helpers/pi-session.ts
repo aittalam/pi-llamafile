@@ -37,6 +37,12 @@ export interface HarnessOptions {
 	tempHome: TempHome;
 	/** Map of confirm dialog title -> answer. Default: false for unmatched. */
 	confirmAnswers?: Record<string, boolean>;
+	/**
+	 * Set this model as active BEFORE binding extensions, so the extension's
+	 * session_start handler sees it as the preselected model. Used to test
+	 * §11.6 / §11.7.
+	 */
+	preselectModel?: { provider: string; id: string };
 }
 
 export interface PiHarness {
@@ -45,6 +51,11 @@ export interface PiHarness {
 	statuses: Map<string, string | undefined>;
 	setModel(providerName: string, modelId: string): Promise<boolean>;
 	getCurrentModel(): { provider: string; id: string } | undefined;
+	/**
+	 * Register a synthetic non-llamafiles provider so tests can switch away.
+	 * The provider's models are never actually contacted in tests.
+	 */
+	registerForeignProvider(providerName: string, modelId: string): void;
 	probe(port: number, path?: string): Promise<{ status: number; body: any } | "unreachable">;
 	processAlive(pid: number): boolean;
 	emitShutdown(reason: "quit" | "reload" | "new" | "resume" | "fork"): Promise<void>;
@@ -109,8 +120,28 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 		sessionManager: SessionManager.inMemory(),
 		authStorage,
 		modelRegistry,
-		extensionBindings: { uiContext },
 	} as any);
+
+	// Preselect a model BEFORE binding extensions so the extension's
+	// session_start handler observes it as the active model (§11.6/§11.7).
+	if (options.preselectModel) {
+		const m = modelRegistry.find(options.preselectModel.provider, options.preselectModel.id);
+		if (!m) {
+			throw new Error(
+				`Preselect model ${options.preselectModel.provider}/${options.preselectModel.id} not registered`,
+			);
+		}
+		// Set the model directly on the agent state without firing model_select
+		// (we want only session_start to be the trigger). setModel would fire
+		// it; we bypass that by writing to internal state, which mirrors the
+		// "restore from settings" path pi uses on real startup.
+		(session as any).agent.state.model = m;
+	}
+
+	// The extension's UI context is bound via bindExtensions, which also
+	// emits session_start to the freshly bound extension instance. This is
+	// the call that wires our scripted confirms and notification capture.
+	await (session as any).bindExtensions({ uiContext });
 
 	return {
 		notifications,
@@ -125,6 +156,24 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 			// Allow extension's model_select handler microtasks to flush.
 			await new Promise((r) => setTimeout(r, 50));
 			return true;
+		},
+		registerForeignProvider(providerName, modelId) {
+			(modelRegistry as any).registerProvider(providerName, {
+				baseUrl: "http://localhost:1/v1",
+				apiKey: "synthetic",
+				api: "openai-completions",
+				models: [
+					{
+						id: modelId,
+						name: modelId,
+						reasoning: false,
+						input: ["text"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 8192,
+						maxTokens: 1024,
+					},
+				],
+			});
 		},
 		getCurrentModel() {
 			const m = (session as any).model;
