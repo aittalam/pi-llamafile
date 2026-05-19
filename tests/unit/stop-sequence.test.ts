@@ -232,11 +232,11 @@ describe("LlamafileSupervisor.probe", () => {
 // ===== stop =====
 
 describe("LlamafileSupervisor.stop", () => {
-	let warn: ReturnType<typeof vi.spyOn>;
+	let warn: ReturnType<typeof vi.spyOn> | undefined;
 	beforeEach(() => {
-		warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		warn = vi.spyOn(console, "warn").mockImplementation(() => {}) as ReturnType<typeof vi.spyOn>;
 	});
-	afterEach(() => warn.mockRestore());
+	afterEach(() => warn?.mockRestore());
 
 	it("sends SIGTERM and resolves when the process exits gracefully", async () => {
 		const h = buildHarness({
