@@ -1,0 +1,13 @@
+{
+  "name": "pi-llamafiles-provider",
+  "version": "0.2.0",
+  "description": "LlamaFiles provider extension for pi - manages local llamafile model servers",
+  "type": "module",
+  "main": "index.ts",
+  "scripts": {
+    "dev": "pi -e ."
+  },
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*"
+  }
+}
