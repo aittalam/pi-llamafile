@@ -60,6 +60,11 @@ export interface PiHarness {
 	processAlive(pid: number): boolean;
 	emitShutdown(reason: "quit" | "reload" | "new" | "resume" | "fork"): Promise<void>;
 	runCommand(name: string, args?: string): Promise<void>;
+	/**
+	 * Trigger session.reload() so the extension runtime is torn down and
+	 * re-loaded. Used by §11.5a tests.
+	 */
+	reload(): Promise<void>;
 	dispose(): Promise<void>;
 }
 
@@ -192,6 +197,15 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 		processAlive,
 		async emitShutdown(reason) {
 			await (session as any).dispose?.({ reason });
+		},
+		async reload() {
+			await (session as any).reload();
+			// Reload re-binds extensions, which means our injected UI host is
+			// dropped. Re-bind it so the post-reload extension instance also
+			// pushes notifications/confirms into our captured arrays.
+			await (session as any).bindExtensions({ uiContext });
+			// Give the new instance's session_start handler a moment to run.
+			await new Promise((r) => setTimeout(r, 100));
 		},
 		async runCommand(name, args = "") {
 			await (session as any).runCommand?.(name, args);

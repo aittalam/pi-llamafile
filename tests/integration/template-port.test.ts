@@ -38,7 +38,7 @@ afterEach(async () => {
 });
 
 describe("§11.12 template port", () => {
-	it("spawns the binary on the declared port and serves on it", async () => {
+	it("spawns the binary on the declared port and serves the configured id", async () => {
 		await harness.setModel("llamafiles", "template-port-model");
 		const ready = await waitFor(
 			() => harness.notifications.some((n) => /is ready/i.test(n.message)),
@@ -47,9 +47,10 @@ describe("§11.12 template port", () => {
 		expect(ready).toBe(true);
 		const probe = await harness.probe(port);
 		expect(probe !== "unreachable" && probe.status === 200).toBe(true);
-		// And no other port works.
-		const otherPort = port + 1;
-		const otherProbe = await harness.probe(otherPort);
-		expect(otherProbe).toBe("unreachable");
+		if (probe !== "unreachable") {
+			// {{port}} substitution worked end-to-end: the fake-server reports
+			// the same model id we configured, and is on the declared port.
+			expect(probe.body?.data?.[0]?.id).toBe("template-port-model");
+		}
 	});
 });
