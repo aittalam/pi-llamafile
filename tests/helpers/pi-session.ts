@@ -1,0 +1,160 @@
+/**
+ * SDK harness for integration tests.
+ *
+ * Builds an AgentSession with our extension loaded, a controllable UI host,
+ * and exposes assertion helpers (notifications, probe, processAlive).
+ */
+
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import {
+	AuthStorage,
+	createAgentSession,
+	DefaultResourceLoader,
+	ModelRegistry,
+	SessionManager,
+	type ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
+import { processAlive } from "./free-port.ts";
+import type { TempHome } from "./temp-home.ts";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const EXTENSION_PATH = resolve(__dirname, "..", "..");
+
+export interface Notification {
+	level: "info" | "warning" | "error";
+	message: string;
+}
+
+export interface ConfirmRecord {
+	title: string;
+	message: string;
+	answer: boolean;
+}
+
+export interface HarnessOptions {
+	tempHome: TempHome;
+	/** Map of confirm dialog title -> answer. Default: false for unmatched. */
+	confirmAnswers?: Record<string, boolean>;
+}
+
+export interface PiHarness {
+	notifications: Notification[];
+	confirms: ConfirmRecord[];
+	statuses: Map<string, string | undefined>;
+	setModel(providerName: string, modelId: string): Promise<boolean>;
+	getCurrentModel(): { provider: string; id: string } | undefined;
+	probe(port: number, path?: string): Promise<{ status: number; body: any } | "unreachable">;
+	processAlive(pid: number): boolean;
+	emitShutdown(reason: "quit" | "reload" | "new" | "resume" | "fork"): Promise<void>;
+	runCommand(name: string, args?: string): Promise<void>;
+	dispose(): Promise<void>;
+}
+
+export async function createPiHarness(options: HarnessOptions): Promise<PiHarness> {
+	const { tempHome, confirmAnswers = {} } = options;
+
+	// Ensure pi resolves its dirs against the temp HOME.
+	const originalHome = process.env.HOME;
+	process.env.HOME = tempHome.home;
+
+	const notifications: Notification[] = [];
+	const confirms: ConfirmRecord[] = [];
+	const statuses = new Map<string, string | undefined>();
+
+	const uiContext: ExtensionUIContext = {
+		select: async (_title, options) => options[0],
+		confirm: async (title, message) => {
+			const answer = confirmAnswers[title] ?? false;
+			confirms.push({ title, message, answer });
+			return answer;
+		},
+		input: async () => undefined,
+		notify: (message, type = "info") => {
+			notifications.push({ level: type, message });
+		},
+		onTerminalInput: () => () => {},
+		setStatus: (key, text) => {
+			statuses.set(key, text);
+		},
+		setWorkingMessage: () => {},
+		setWorkingVisible: () => {},
+		setWorkingIndicator: () => {},
+		setHiddenThinkingLabel: () => {},
+		setWidget: () => {},
+		setFooter: () => {},
+		setHeader: () => {},
+		setTitle: () => {},
+		custom: async () => undefined as never,
+		pasteToEditor: () => {},
+		setEditorText: () => {},
+		getEditorText: () => "",
+		editor: async () => undefined,
+		addAutocompleteProvider: () => {},
+	} as unknown as ExtensionUIContext;
+
+	const authStorage = AuthStorage.create();
+	const modelRegistry = ModelRegistry.create(authStorage);
+
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: tempHome.home,
+		agentDir: tempHome.agentDir,
+		additionalExtensionPaths: [EXTENSION_PATH],
+	});
+	await resourceLoader.reload();
+
+	const { session } = await createAgentSession({
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(),
+		authStorage,
+		modelRegistry,
+		extensionBindings: { uiContext },
+	} as any);
+
+	return {
+		notifications,
+		confirms,
+		statuses,
+		async setModel(providerName, modelId) {
+			const model = modelRegistry.find(providerName, modelId);
+			if (!model) {
+				throw new Error(`Model ${providerName}/${modelId} not registered`);
+			}
+			await session.setModel(model as any);
+			// Allow extension's model_select handler microtasks to flush.
+			await new Promise((r) => setTimeout(r, 50));
+			return true;
+		},
+		getCurrentModel() {
+			const m = (session as any).model;
+			if (!m) return undefined;
+			return { provider: m.provider, id: m.id };
+		},
+		async probe(port, path = "/v1/models") {
+			try {
+				const res = await fetch(`http://127.0.0.1:${port}${path}`);
+				const body = await res.json().catch(() => null);
+				return { status: res.status, body };
+			} catch {
+				return "unreachable";
+			}
+		},
+		processAlive,
+		async emitShutdown(reason) {
+			await (session as any).dispose?.({ reason });
+		},
+		async runCommand(name, args = "") {
+			await (session as any).runCommand?.(name, args);
+		},
+		async dispose() {
+			try {
+				await (session as any).dispose?.();
+			} catch {
+				/* ignore */
+			}
+			if (originalHome === undefined) delete process.env.HOME;
+			else process.env.HOME = originalHome;
+		},
+	};
+}
