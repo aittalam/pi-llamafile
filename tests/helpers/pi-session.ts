@@ -51,6 +51,8 @@ export interface PiHarness {
 	statuses: Map<string, string | undefined>;
 	setModel(providerName: string, modelId: string): Promise<boolean>;
 	getCurrentModel(): { provider: string; id: string } | undefined;
+	/** Pid of the llamafile process the supervisor is currently tracking, if any. */
+	getRunningPid(): number | null;
 	/**
 	 * Register a synthetic non-llamafiles provider so tests can switch away.
 	 * The provider's models are never actually contacted in tests.
@@ -74,6 +76,9 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 	// Ensure pi resolves its dirs against the temp HOME.
 	const originalHome = process.env.HOME;
 	process.env.HOME = tempHome.home;
+	// Enable our extension's test-only side channel so harness.getRunningPid()
+	// can read the supervisor's tracked pid without spawning lsof.
+	process.env.LLAMAFILES_TEST_HOOK = "1";
 
 	const notifications: Notification[] = [];
 	const confirms: ConfirmRecord[] = [];
@@ -185,6 +190,11 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 			if (!m) return undefined;
 			return { provider: m.provider, id: m.id };
 		},
+		getRunningPid() {
+			const sup = (globalThis as any).__llamafilesTestSupervisor;
+			const rec = sup?.current?.();
+			return rec?.pid ?? null;
+		},
 		async probe(port, path = "/v1/models") {
 			try {
 				const res = await fetch(`http://127.0.0.1:${port}${path}`);
@@ -196,7 +206,14 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 		},
 		processAlive,
 		async emitShutdown(reason) {
-			await (session as any).dispose?.({ reason });
+			// session.dispose() does not fire session_shutdown — it just
+			// invalidates the extension runner. We need to emit the event
+			// directly through the runner the test scenarios actually care
+			// about (the extension's handler).
+			const runner = (session as any)._extensionRunner;
+			if (runner?.emit) {
+				await runner.emit({ type: "session_shutdown", reason });
+			}
 		},
 		async reload() {
 			await (session as any).reload();

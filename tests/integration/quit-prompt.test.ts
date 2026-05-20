@@ -2,18 +2,20 @@
  * §11.5 — Quitting pi while a llamafile we started is running prompts the
  * user. Yes-path stops the process; No-path leaves it running.
  *
- * Driver: RPC (we want to exercise the real CLI shutdown sequence and the
- * extension_ui_request/response round-trip).
+ * Driver: SDK. We trigger session_shutdown(quit) directly. The thing
+ * under test is the extension's handler (prompt wording, default Yes via
+ * AbortSignal timeout, kill-or-keep policy) — not pi's CLI signal flow.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fakeServerCmd } from "../helpers/fake-server-cmd.ts";
 import { allocatePort } from "../helpers/free-port.ts";
-import { createRpcHarness, type RpcHarness } from "../helpers/pi-rpc.ts";
+import { createPiHarness, type PiHarness } from "../helpers/pi-session.ts";
 import { createTempHome, type TempHome } from "../helpers/temp-home.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let home: TempHome;
-let harness: RpcHarness;
+let harness: PiHarness;
 let port: number;
 
 beforeEach(async () => {
@@ -26,28 +28,26 @@ beforeEach(async () => {
 	});
 });
 
+let leakedPid: number | null = null;
+
 afterEach(async () => {
+	// Capture the still-tracked or recently-detached pid BEFORE dispose so
+	// we can kill the leaked process via Node's process.kill (no spawn,
+	// which avoids confusing tinypool's worker-exit watchdog).
+	const pid = leakedPid;
+	leakedPid = null;
 	await harness?.dispose();
 	home?.cleanup();
-	// The No-branch deliberately leaves the fake-server alive; clean it up
-	// here so it does not pollute other test files' port space.
-	await killByPort(port);
+	if (pid !== null) {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			/* already dead */
+		}
+	}
 });
 
-async function killByPort(p: number): Promise<void> {
-	const { spawn } = await import("node:child_process");
-	try {
-		await new Promise<void>((resolve) => {
-			const proc = spawn("sh", ["-c", `lsof -ti tcp:${p} 2>/dev/null | xargs -r kill -9 2>/dev/null; true`]);
-			proc.once("exit", () => resolve());
-			proc.once("error", () => resolve());
-		});
-	} catch {
-		/* best-effort */
-	}
-}
-
-async function probePort(p: number): Promise<boolean> {
+async function probe(p: number): Promise<boolean> {
 	try {
 		const res = await fetch(`http://127.0.0.1:${p}/v1/models`, { signal: AbortSignal.timeout(500) });
 		return res.ok;
@@ -56,70 +56,51 @@ async function probePort(p: number): Promise<boolean> {
 	}
 }
 
-async function waitForProbe(p: number, desired: boolean, timeoutMs = 5_000): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if ((await probePort(p)) === desired) return true;
-		await new Promise((r) => setTimeout(r, 100));
-	}
-	return (await probePort(p)) === desired;
-}
-
 describe("§11.5 quit prompt", () => {
 	it("Yes branch: stops the process on quit", async () => {
-		harness = await createRpcHarness({
+		harness = await createPiHarness({
 			tempHome: home,
 			confirmAnswers: { "Stop llamafile?": true },
 		});
-		await harness.send({ id: "1", type: "set_model", provider: "llamafiles", modelId: "quit-model" });
-		const ready = await waitForProbe(port, true, 15_000);
-		expect(ready).toBe(true);
+		await harness.setModel("llamafiles", "quit-model");
+		expect(
+			await waitFor(() => harness.notifications.some((n) => /is ready/i.test(n.message)), 10_000),
+		).toBe(true);
+		expect(await probe(port)).toBe(true);
 
-		harness.closeStdin();
-		// Wait for the confirm to surface AND the process to die.
-		const promptShown = await new Promise<boolean>((resolve) => {
-			const deadline = Date.now() + 10_000;
-			const timer = setInterval(() => {
-				if (harness.confirms.length > 0 || Date.now() > deadline) {
-					clearInterval(timer);
-					resolve(harness.confirms.length > 0);
-				}
-			}, 50);
-		});
-		expect(promptShown).toBe(true);
+		await harness.emitShutdown("quit");
 
-		const stopped = await waitForProbe(port, false, 10_000);
-		expect(stopped).toBe(true);
+		expect(harness.confirms.length).toBe(1);
+		expect(harness.confirms[0].title).toBe("Stop llamafile?");
+		expect(harness.confirms[0].answer).toBe(true);
+		expect(
+			await waitFor(async () => !(await probe(port)), 5_000),
+		).toBe(true);
 	});
 
 	it("No branch: leaves the process running on quit", async () => {
-		harness = await createRpcHarness({
+		harness = await createPiHarness({
 			tempHome: home,
 			confirmAnswers: { "Stop llamafile?": false },
 		});
-		await harness.send({ id: "1", type: "set_model", provider: "llamafiles", modelId: "quit-model" });
-		const ready = await waitForProbe(port, true, 15_000);
-		expect(ready).toBe(true);
+		await harness.setModel("llamafiles", "quit-model");
+		expect(
+			await waitFor(() => harness.notifications.some((n) => /is ready/i.test(n.message)), 10_000),
+		).toBe(true);
+		expect(await probe(port)).toBe(true);
 
-		harness.closeStdin();
+		// Capture the running pid BEFORE shutdown so afterEach can clean up
+		// the deliberately-leaked process via Node's process.kill (no spawn).
+		leakedPid = harness.getRunningPid();
+		await harness.emitShutdown("quit");
 
-		// Wait for the prompt to appear, then for pi to exit while the
-		// fake-server keeps running.
-		const promptShown = await new Promise<boolean>((resolve) => {
-			const deadline = Date.now() + 10_000;
-			const timer = setInterval(() => {
-				if (harness.confirms.length > 0 || Date.now() > deadline) {
-					clearInterval(timer);
-					resolve(harness.confirms.length > 0);
-				}
-			}, 50);
-		});
-		expect(promptShown).toBe(true);
+		expect(harness.confirms.length).toBe(1);
+		expect(harness.confirms[0].answer).toBe(false);
+		// Process is still listening after the prompt was declined.
+		expect(await probe(port)).toBe(true);
+		expect(
+			harness.notifications.some((n) => /Left .* running/i.test(n.message)),
+		).toBe(true);
 
-		// Give pi a moment to finalize shutdown.
-		await new Promise((r) => setTimeout(r, 1500));
-
-		// Fake server must still be listening.
-		expect(await probePort(port)).toBe(true);
 	});
 });

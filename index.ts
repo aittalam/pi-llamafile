@@ -67,6 +67,13 @@ export default function llamafilesExtension(pi: ExtensionAPI): void {
 		ensureLogDir: ensureDir,
 	});
 
+	// Test-only side channel. Lets the integration test suite read the
+	// supervisor's tracked pid without us spawning lsof. Enabled only when
+	// the env var below is set, which the test harness sets.
+	if (process.env.LLAMAFILES_TEST_HOOK) {
+		(globalThis as any).__llamafilesTestSupervisor = supervisor;
+	}
+
 	const byId = new Map<string, ResolvedModel>(provider.models.map((m) => [m.id, m]));
 
 	/**
