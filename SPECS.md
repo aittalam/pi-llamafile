@@ -424,9 +424,9 @@ Both modes are used. The split is by which path we want to exercise:
 
 | Mode | When used | Why |
 |---|---|---|
-| **SDK** (`createAgentSession`) | Default for integration tests | In-process, fast, dialogs answered by overriding the UI host. Direct access to the registered provider/models, notification stream, and lifecycle. |
-| **RPC** (`pi --mode rpc` subprocess) | A small set of end-to-end tests | Exercises the real CLI startup, the slash-command path (`/reload`), and the real signal-driven shutdown. |
-| **CLI shellout** (`pi --list-models`) | One test | Verifies the CLI output literally, not the API surface. |
+| **SDK** (`createAgentSession`) | All integration tests in v1 | In-process, fast, dialogs answered by overriding the UI host. Direct access to the registered provider/models, notification stream, and lifecycle. |
+| ~~**RPC**~~ | Originally planned for §11.5/§11.5a; **dropped in implementation** | Spawning `pi --mode rpc` inside vitest's worker pool reliably produced spurious "Worker exited unexpectedly" errors from tinypool. The behavior actually under test is the extension's `session_shutdown` handler, not pi's CLI signal plumbing, so SDK is sufficient. |
+| **CLI shellout** | Reserved for manual smoke (see `tests/MANUAL.md`) | Verifies pi's `--list-models` output literally, not the API surface. Equivalent automated coverage is in `tests/integration/list-models.test.ts`. |
 
 #### 12.4.1 SDK harness
 
@@ -454,12 +454,12 @@ Both modes are used. The split is by which path we want to exercise:
 
 | File | §11 criterion | Driver |
 |---|---|---|
-| `list-models.test.ts` | 1 | CLI shellout |
+| `list-models.test.ts` | 1 | SDK |
 | `start-fresh.test.ts` | 2 | SDK |
 | `switch-llamafile.test.ts` | 3 | SDK |
 | `switch-away.test.ts` | 4 | SDK |
-| `quit-prompt.test.ts` | 5 (Yes + No) | RPC |
-| `reload-no-prompt.test.ts` | 5a | RPC |
+| `quit-prompt.test.ts` | 5 (Yes + No) | SDK |
+| `reload-no-prompt.test.ts` | 5a | SDK |
 | `preselect-start.test.ts` | 6 | SDK |
 | `preselect-adopt.test.ts` | 7 | SDK |
 | `adopt-running.test.ts` | 8 | SDK |
@@ -468,7 +468,7 @@ Both modes are used. The split is by which path we want to exercise:
 | `bad-command.test.ts` | 11 | SDK |
 | `template-port.test.ts` | 12 | SDK |
 
-RPC is used for 5/5a because those are the cases where the real CLI lifecycle (quit signal, slash-command reload) is the thing under test. The CLI shellout is the only one that needs to exercise pi's argument-parsing path.
+All thirteen integration tests use the SDK driver. The shutdown and reload tests directly call into the agent runtime to emit the relevant session events; verifying that pi's CLI subsequently calls those code paths is left to the manual smoke checklist (since it's pi's contract, not this extension's).
 
 Each integration test asserts on three observables: the notification stream, an HTTP probe of the expected port, and OS process liveness (`process.kill(pid, 0)`).
 

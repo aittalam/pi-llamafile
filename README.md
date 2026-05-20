@@ -8,8 +8,8 @@ quit.
 
 ## Status
 
-Implementation complete; covered by 56 automated tests (45 unit + 11
-integration via SDK + 2 RPC).
+Implementation complete; covered by 56 automated tests (42 unit + 14
+integration via the SDK driver). `npm test` runs in ~15s and exits 0.
 
 See [`SPECS.md`](SPECS.md) for the behavioral contract, [`PLAN.md`](PLAN.md)
 for the implementation plan, and [`NOTES.md`](NOTES.md) for the pi API
@@ -134,9 +134,9 @@ src/
   notify.ts       # notification text
   types.ts        # shared types
 tests/
-  unit/           # 3 files, 45 tests
-  integration/    # 13 files, SDK + RPC
-  helpers/        # fake-server, harnesses, port allocator
+  unit/           # 3 files, 42 tests
+  integration/    # 13 files, all SDK-driven
+  helpers/        # fake-server, harness, port allocator
   MANUAL.md       # checklist for things automation cannot reach
 ```
 
