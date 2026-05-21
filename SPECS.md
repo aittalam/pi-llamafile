@@ -489,3 +489,80 @@ Each integration test asserts on three observables: the notification stream, an 
 - Each test must clean up: kill any orphan fake server, remove temp HOME. Use vitest `afterEach` and a process-level `beforeExit` safety net.
 - The suite is the source of truth for §11; CI runs it on every PR (out of scope to wire up here, but the suite is the thing that would be wired).
 
+
+---
+
+## 13. Schema compatibility with pi's `models.json` parser
+
+This extension extends pi's `models.json` with five custom per-model fields (`command`, `args`, `port`, `env`, `cwd`). This section documents how that interacts with pi's built-in `models.json` parser, why it works today, and what could break it in the future.
+
+### 13.1 Where pi's schema lives
+
+Pi defines the schema in `packages/coding-agent/src/core/model-registry.ts`:
+
+- **`ModelDefinitionSchema`** (~line 140): per-model fields pi knows about — `id`, `name?`, `api?`, `baseUrl?`, `reasoning?`, `thinkingLevelMap?`, `input?`, `cost?`, `contextWindow?`, `maxTokens?`, `headers?`, `compat?`.
+- **`ProviderConfigSchema`** (~line 184): per-provider fields — `name?`, `baseUrl?`, `apiKey?`, `api?`, `headers?`, `compat?`, `authHeader?`, `models?`, `modelOverrides?`.
+- **`ModelsConfigSchema`** (~line 196): the top-level `{ providers: Record<string, ProviderConfigSchema> }`.
+
+All three are TypeBox schemas. Validation is `Compile(ModelsConfigSchema).Check(parsed)` (~line 463), and a failure rejects the **entire** `models.json` with an error — every provider in the file becomes unavailable.
+
+### 13.2 Why our extra fields pass today
+
+TypeBox's `Type.Object({...})` is **permissive by default**: it does not emit `additionalProperties: false`, so unknown keys are silently accepted. Our `command`, `args`, `port`, `env`, `cwd` ride through validation unmolested.
+
+After validation, pi's `parseModels()` (~line 558) constructs each `Model` object by **explicitly reading only the known fields**. Our extras are not copied into the registered models — they exist only in the in-memory parse tree and are then garbage-collected. Pi's registry never sees them.
+
+### 13.3 How `pi.registerProvider("llamafiles", ...)` reconciles
+
+When pi loads `models.json` at startup, it registers a `llamafiles` provider from the user's config — but without our custom fields, every model resolves with `baseUrl` from the (single) `providerConfig.baseUrl`. That registration is briefly "wrong" (no per-model port awareness).
+
+Then our extension's factory runs and calls `pi.registerProvider("llamafiles", { models: [...] })`. `applyProviderConfig` (~line 880-883) treats this as a **full replacement**: it filters out existing `llamafiles` models from the registry and installs ours with the correct per-model `baseUrl`. From that point on, the registry holds only our authoritative entries.
+
+So the lifecycle is:
+
+```
+pi startup
+  ├─ load models.json (TypeBox validates, extras pass)
+  ├─ parseModels() → register `llamafiles` with stripped fields  (state A)
+  └─ load extensions
+       └─ our factory → pi.registerProvider("llamafiles", ...)   (state B replaces A)
+```
+
+State A is invisible to the user because nothing queries the registry between A and B.
+
+### 13.4 Graceful degradation when the extension is absent
+
+If the user has a `llamafiles` provider in `models.json` but the extension is not installed (or fails to load), pi's `parseModels()` walks the models, looks for a `baseUrl` resolution path (model > provider > built-in defaults), and finds none — `llamafiles` is not a built-in provider, and our per-model `baseUrl` is derived only by our extension. The models are silently skipped. No crash, no confusion, no half-broken registrations.
+
+This is intentional: a user without the extension sees no `llamafiles` models in `pi --list-models`, exactly as if they had configured an unknown provider.
+
+### 13.5 Compatibility risk: if pi switches to strict schemas
+
+We depend on TypeBox's permissive default. If pi ever adds `additionalProperties: false` to `ModelDefinitionSchema` or `ProviderConfigSchema`, every `models.json` containing our extra fields will fail validation, and pi will reject the **entire** file — taking down every other provider (`lm-studio`, `anthropic`, etc.) alongside `llamafiles`.
+
+Indicators that this has happened:
+- `pi --list-models` shows zero custom models.
+- Pi prints an error like `Invalid models.json schema: providers.llamafiles.models.0.command: must NOT have additional properties`.
+
+### 13.6 Mitigation if that day comes
+
+Two options, ordered by preference:
+
+**A. Move our custom fields into a separate config file.**
+
+Read `~/.pi/agent/llamafiles.json` (or similar) instead of riding on top of `models.json`. The `llamafiles` provider in `models.json` would then carry only standard fields, and the extension would consult its own file for `command`/`args`/`port`/`env`/`cwd`. Cost: two files to keep in sync; users need to redo their config. Benefit: zero coupling to pi's schema evolution.
+
+**B. Petition upstream pi for a documented `extensions` escape hatch.**
+
+Ask the pi maintainers to make `ModelDefinitionSchema` and `ProviderConfigSchema` accept an `extensions: Record<string, unknown>` field that extensions are free to namespace under. Our config would move to `models.json` `providers.llamafiles.models[i].extensions.llamafiles.{ command, args, port, env, cwd }`. Cost: depends on upstream timeline. Benefit: stays in one file, sanctioned by pi.
+
+Until either is needed, the current design is the right one: simplest config UX for users, single file, no extra wiring.
+
+### 13.7 Watching for breakage
+
+If pi releases a version that strict-validates `models.json`, this extension will break loudly (whole-file rejection). To catch this early:
+
+- The integration test `list-models.test.ts` exercises the full pi-load → extension-register pipeline. It will fail if pi rejects our test config.
+- The unit test `config.test.ts` is isolated from pi and would not catch this; it tests **our** loader, which always accepts our extras by definition.
+
+So `npm test` will catch a strict-validation regression in pi as long as we keep `list-models.test.ts` green.
