@@ -39,17 +39,30 @@ findings that informed the design.
 
 ## Installation
 
-Auto-discovery: place the extension at one of pi's discovered paths
-(`~/.pi/agent/extensions/llamafiles/`, `.pi/extensions/llamafiles/`, or
-an explicit path in your `~/.pi/agent/settings.json` `"extensions"` array).
-Run `npm install` inside the extension directory so dependencies resolve.
+Three options, in order of recommendation:
+
+**From npm** (most convenient, gets gallery indexing):
 
 ```bash
-cd ~/.pi/agent/extensions/llamafiles
+pi install npm:@aittalam/pi-llamafile
+```
+
+**From git** (pins to a tag, no npm account needed by you or by pi):
+
+```bash
+pi install git:github.com/aittalam/pi-llamafile@v1.0.0
+```
+
+**From source** (for hacking on the extension):
+
+```bash
+git clone https://github.com/aittalam/pi-llamafile ~/.pi/agent/extensions/pi-llamafile
+cd ~/.pi/agent/extensions/pi-llamafile
 npm install
 ```
 
-Use `/reload` from a running pi session, or restart pi, to pick up changes.
+In all cases, use `/reload` from a running pi session, or restart pi, to pick
+up changes.
 
 ## Configuration
 

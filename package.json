@@ -1,14 +1,40 @@
 {
-  "name": "pi-llamafiles-provider",
-  "version": "0.3.0",
-  "description": "Llamafiles provider extension for pi - manages local llamafile model servers",
+  "name": "@aittalam/pi-llamafile",
+  "version": "1.0.0",
+  "description": "Pi extension that supervises local llamafile-served model processes — start, stop, adopt, with progress visible on quit",
+  "license": "MIT",
+  "author": "Davide Eynard <davide@mozilla.ai>",
   "type": "module",
   "main": "index.ts",
+  "homepage": "https://github.com/aittalam/pi-llamafile#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aittalam/pi-llamafile.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aittalam/pi-llamafile/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "llamafile",
+    "llm",
+    "local-llm",
+    "openai-compatible"
+  ],
   "pi": {
     "extensions": [
       "./index.ts"
     ]
   },
+  "files": [
+    "index.ts",
+    "src/**",
+    "SPECS.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
     "dev": "pi -e .",
     "test": "vitest run",
@@ -17,7 +43,7 @@
     "test:watch": "vitest"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.75.0"
+    "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": ">=0.75.0",
