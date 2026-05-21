@@ -219,23 +219,33 @@ Triggered when pi is exiting or replacing its extension runtime (`reason` ∈ `{
 **`reason === "quit"`** — the user is leaving pi:
 
 1. If `running` is null: nothing to do.
-2. If `running.adopted === true`: clear tracking, do not stop. We never stop processes we adopted.
-3. Else, prompt the user with `ctx.ui.confirm`, default **Yes**:
-   *"`<name>` is still running (pid `<pid>`). Stop it?"*
-   - If `ctx.hasUI === false` (print/JSON modes, no terminal): default to **Yes**.
-   - If the user answers Yes (or the dialog times out → Yes): run the stop sequence from §5.6.1 step 3.
-   - If the user answers No: notify "Left `<name>` running", clear tracking, leave the process alive.
+2. If `running.adopted === true`: clear tracking silently. We never stop processes we adopted; the user manages those out-of-band.
+3. Else, **always stop** the owned process. There is no prompt. Pi's interactive mode tears down the TUI **before** firing `session_shutdown` (see [NOTES.md](NOTES.md) for the exact code path), so any `ctx.ui.confirm()` call here has no rendering surface and cannot interact with the user. A prompt is therefore not possible.
 
-The prompt blocks shutdown until answered. A 10-second timeout is applied so a stuck terminal does not hang pi forever; on timeout the default (Yes → stop) is taken.
+   To give the user visibility into the wait, the handler writes a progress line to `process.stderr` immediately before stopping, and a confirmation line after. `stderr` is used so RPC mode's JSONL `stdout` channel is not polluted:
+
+   ```
+   Stopping llamafile "<name>" (pid <pid>)...
+   Stopped llamafile "<name>".
+   ```
+
+   If the stop sequence escalates from `SIGTERM` to `SIGKILL` (§5.6.1 step 3), the final line reflects that:
+
+   ```
+   Stopped llamafile "<name>" (forced after 5s).
+   ```
+
+   No progress line is printed for `adopted` records.
 
 **`reason` ∈ `{"reload","new","resume","fork"}`** — the extension runtime is being torn down but pi continues:
 
-1. Do **not** prompt.
-2. Do **not** stop the process.
-3. Close the log stream and clear in-memory tracking. The OS process keeps running.
-4. The freshly loaded extension instance picks the process back up on its next `session_start` via the adoption fast-path (§5.4 step 3, "same id" branch), so the user transparently keeps their model warm across `/reload`, `/new`, `/resume`, and `/fork`.
+1. Do **not** stop the process.
+2. Close the log stream and clear in-memory tracking. The OS process keeps running.
+3. The freshly loaded extension instance picks the process back up on its next `session_start` via the adoption fast-path (§5.4 step 3, "same id" branch), so the user transparently keeps their model warm across `/reload`, `/new`, `/resume`, and `/fork`.
 
-Rationale: these reasons are transient teardown events from pi's perspective, not "the user is done with this model" signals. A stop prompt at every `/reload` would be a UX regression. Adoption on the other side closes the loop.
+Rationale: these reasons are transient teardown events from pi's perspective, not "the user is done with this model" signals. Stopping the process at every `/reload` would be a UX regression. Adoption on the other side closes the loop.
+
+> **Why no confirm?** This spec previously defined a "Stop llamafile? [Y/n]" prompt on quit. Implementation found it impossible to render: pi calls `ui.stop()` (TUI teardown) *before* emitting `session_shutdown`, so any dialog is invisible and the only thing the user perceives is a long silent pause. The visible-stderr-progress design preserves the original intent ("the user knows what is happening") and is honest about the constraint we cannot work around without upstream changes to pi.
 
 ### 5.7 Readiness check
 
@@ -272,13 +282,22 @@ If pi cancels (e.g., user presses Esc during a startup that runs inside `model_s
 - `info`: "Already running: `<name>`" when we already track this model and a fresh health probe succeeds.
 - `info`: "Adopted existing `<name>` on port `<port>`" when an external server advertises the same id.
 - `success`: "`<name>` is ready" after a fresh start.
-- `info`: "Left `<name>` running" if the user answers No to the shutdown prompt.
 - `error`: any failure (config lookup, foreign server on port, spawn error, timeout, post-ready crash). Include the log path when one exists.
 
 ### 6.2 Dialogs
 
 - Foreign server on port (§5.4 step 3, "not found" branch): `confirm("Port already in use", "Port <port> is in use by a different server (advertises <otherId>). Stop it and start <name>?")`. Default **No**. v1 outcome regardless of answer: notify the user to free the port manually; do not kill.
-- Shutdown of a started process (§5.6.2): `confirm("Stop llamafile?", "<name> is still running (pid <pid>). Stop it?", { timeout: 10000 })`. Default and timeout default: **Yes**.
+- **No dialogs on shutdown.** See §5.6.2 for why a confirm cannot render here. The handler writes progress lines to `process.stderr` instead.
+
+### 6.2.1 Stderr progress (shutdown only)
+
+The shutdown handler is the one place in the extension that writes to `process.stderr` directly rather than through `ctx.ui`. The reason is §5.6.2: the TUI is already gone. Exact lines:
+
+- Before stopping: `Stopping llamafile "<name>" (pid <pid>)...\n`
+- After graceful stop: `Stopped llamafile "<name>".\n`
+- After SIGKILL escalation: `Stopped llamafile "<name>" (forced after 5s).\n`
+
+No other lifecycle event writes to `process.stderr` from this extension.
 
 ### 6.3 Footer status
 
@@ -323,10 +342,10 @@ No arguments. No subcommands in v1.
 | Process exits after ready | Notify, clear `running`, no auto-restart. |
 | User selects same model again | Health probe; if healthy, no-op with `info`. |
 | User selects non-llamafile model while a llamafile is running | Stop the running process (no prompt mid-session); no other state changes. |
-| Pi `quit` while we own a running process | Prompt the user (default Yes, 10s timeout → Yes); stop accordingly. |
-| Pi `quit` while we have an adopted record | Clear tracking, never stop. |
+| Pi `quit` while we own a running process | Always stop. Print "Stopping llamafile ..." and "Stopped llamafile ..." to stderr. No prompt (pi's TUI is gone before the handler runs). |
+| Pi `quit` while we have an adopted record | Clear tracking silently, never stop. |
 | `/reload`, `/new`, `/resume`, `/fork` while we own a running process | No prompt. Detach silently; the new extension instance re-adopts via `session_start`. |
-| `session_shutdown` (`quit`) while `starting` | Treat as "we own it"; prompt rules apply. If the user says Yes, the stop is best-effort and may interrupt a still-loading model. |
+| `session_shutdown` (`quit`) while `starting` | Treat as "we own it"; print stderr progress and stop. May interrupt a still-loading model. |
 | `session_shutdown` (non-`quit`) while `starting` | Detach silently. The process keeps loading. The next instance will adopt it once readiness completes. |
 | Two pi instances with the same port | Out of scope; behavior is undefined and noisy. |
 | Session start with a llamafile model preselected | Run the start/adopt flow (§5.3). |
@@ -365,13 +384,13 @@ The extension is considered complete for v1 when, with a `models.json` containin
 2. Selecting model A via `/model` starts the process, footer reads `Starting A...` then `A running`, and pi can complete a chat turn against it.
 3. Selecting model B mid-session stops A's process (no prompt), starts B's, and the chat continues against B.
 4. Selecting `anthropic/<something>` mid-session stops B's process; `/llamafiles` reports nothing running.
-5. Quitting pi (`Ctrl+D` or `/quit`) while model B is running prompts the user; accepting the default stops B and leaves no orphaned process; answering No leaves B running.
+5. Quitting pi (`Ctrl+D` or `/quit`) while model B is running prints `Stopping llamafile "B" (pid N)...` and `Stopped llamafile "B".` to stderr, then exits with no orphaned process.
 5a. Running `/reload` while model B is running does **not** prompt; B keeps running; after the reload, `/llamafiles` again reports B as running (adopted).
 6. Launching pi with model A preselected (e.g., previous session) auto-starts A on session boot, without an explicit `/model`.
 7. Launching pi with model A preselected while A's server is already running externally results in adoption — no second process is spawned, and pi can complete a chat turn.
 8. Manually starting model A's server outside pi, then selecting A inside pi, also results in adoption.
 9. Starting an unrelated server on model A's port, then selecting A, prompts the user; v1 always declines to kill and surfaces a clear "free the port" error regardless of the answer.
-10. Quitting pi while only an adopted server is tracked does not stop that server and does not prompt.
+10. Quitting pi while only an adopted server is tracked does not stop that server and writes nothing to stderr.
 11. A bad `command` results in an error notification with a log path, `/llamafiles` reports nothing running, and pi remains usable.
 12. A model declared with `port: 11434` and `args: ["...", "--server", "--port", "{{port}}"]` is spawned with `--port 11434`, becomes ready on `http://localhost:11434/v1`, and pi can chat with it. Changing the model's declared `port` to `11500` without editing `args` is sufficient to make the next start use port `11500` end-to-end.
 

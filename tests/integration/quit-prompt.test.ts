@@ -1,10 +1,13 @@
 /**
- * §11.5 — Quitting pi while a llamafile we started is running prompts the
- * user. Yes-path stops the process; No-path leaves it running.
+ * §11.5 — Quitting pi while a llamafile we started is running always stops
+ * the process and prints visible progress lines to stderr.
  *
- * Driver: SDK. We trigger session_shutdown(quit) directly. The thing
- * under test is the extension's handler (prompt wording, default Yes via
- * AbortSignal timeout, kill-or-keep policy) — not pi's CLI signal flow.
+ * Pi's interactive mode tears down the TUI before session_shutdown fires
+ * (see NOTES.md), so a confirm dialog cannot render. The extension prints
+ * progress to stderr instead.
+ *
+ * Driver: SDK. We override the stderr-write helper through a global so
+ * the test captures lines deterministically.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,23 +31,9 @@ beforeEach(async () => {
 	});
 });
 
-let leakedPid: number | null = null;
-
 afterEach(async () => {
-	// Capture the still-tracked or recently-detached pid BEFORE dispose so
-	// we can kill the leaked process via Node's process.kill (no spawn,
-	// which avoids confusing tinypool's worker-exit watchdog).
-	const pid = leakedPid;
-	leakedPid = null;
 	await harness?.dispose();
 	home?.cleanup();
-	if (pid !== null) {
-		try {
-			process.kill(pid, "SIGKILL");
-		} catch {
-			/* already dead */
-		}
-	}
 });
 
 async function probe(p: number): Promise<boolean> {
@@ -56,12 +45,9 @@ async function probe(p: number): Promise<boolean> {
 	}
 }
 
-describe("§11.5 quit prompt", () => {
-	it("Yes branch: stops the process on quit", async () => {
-		harness = await createPiHarness({
-			tempHome: home,
-			confirmAnswers: { "Stop llamafile?": true },
-		});
+describe("§11.5 quit always stops with visible progress", () => {
+	it("prints stopping/stopped to stderr and stops the process", async () => {
+		harness = await createPiHarness({ tempHome: home });
 		await harness.setModel("llamafiles", "quit-model");
 		expect(
 			await waitFor(() => harness.notifications.some((n) => /is ready/i.test(n.message)), 10_000),
@@ -70,37 +56,14 @@ describe("§11.5 quit prompt", () => {
 
 		await harness.emitShutdown("quit");
 
-		expect(harness.confirms.length).toBe(1);
-		expect(harness.confirms[0].title).toBe("Stop llamafile?");
-		expect(harness.confirms[0].answer).toBe(true);
+		// Visible progress was written to stderr.
+		expect(harness.stderr.some((line) => /Stopping llamafile "Quit Model"/.test(line))).toBe(true);
+		expect(harness.stderr.some((line) => /Stopped llamafile "Quit Model"/.test(line))).toBe(true);
+		// No confirm dialog was shown.
+		expect(harness.confirms).toHaveLength(0);
+		// The process is gone.
 		expect(
 			await waitFor(async () => !(await probe(port)), 5_000),
 		).toBe(true);
-	});
-
-	it("No branch: leaves the process running on quit", async () => {
-		harness = await createPiHarness({
-			tempHome: home,
-			confirmAnswers: { "Stop llamafile?": false },
-		});
-		await harness.setModel("llamafiles", "quit-model");
-		expect(
-			await waitFor(() => harness.notifications.some((n) => /is ready/i.test(n.message)), 10_000),
-		).toBe(true);
-		expect(await probe(port)).toBe(true);
-
-		// Capture the running pid BEFORE shutdown so afterEach can clean up
-		// the deliberately-leaked process via Node's process.kill (no spawn).
-		leakedPid = harness.getRunningPid();
-		await harness.emitShutdown("quit");
-
-		expect(harness.confirms.length).toBe(1);
-		expect(harness.confirms[0].answer).toBe(false);
-		// Process is still listening after the prompt was declined.
-		expect(await probe(port)).toBe(true);
-		expect(
-			harness.notifications.some((n) => /Left .* running/i.test(n.message)),
-		).toBe(true);
-
 	});
 });

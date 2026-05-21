@@ -8,7 +8,7 @@ quit.
 
 ## Status
 
-Implementation complete; covered by 56 automated tests (42 unit + 14
+Implementation complete; covered by 55 automated tests (42 unit + 13
 integration via the SDK driver). `npm test` runs in ~15s and exits 0.
 
 See [`SPECS.md`](SPECS.md) for the behavioral contract, [`PLAN.md`](PLAN.md)
@@ -29,8 +29,9 @@ findings that informed the design.
 - **Foreign-port safety** — if a different server holds the port, pi
   surfaces the conflict and tells you to free it manually. It never kills
   processes it did not start.
-- **Quit prompt** — when you exit pi while it owns a running process,
-  you get a 10s "Stop llamafile?" confirm (default Yes).
+- **Visible quit progress** — when you exit pi while it owns a running
+  process, the extension prints "Stopping llamafile ..." and
+  "Stopped llamafile ..." to stderr so the user can see the wait.
 - **Transparent reload** — `/reload` does **not** prompt; the process
   keeps running and the freshly loaded extension instance re-adopts it.
 - **Cleanup-by-design** — adopted processes are never stopped without
@@ -104,8 +105,10 @@ See [`SPECS.md` §3.2](SPECS.md) for the complete schema and defaults.
 3. Switch with `/model` again. The current process is stopped and the
    new one started.
 4. Switch to any non-llamafile model: the running llamafile is stopped.
-5. `/quit` (or `Ctrl+D`): prompted to stop the running llamafile. Default
-   Yes.
+5. `/quit` (or `Ctrl+D`): the running llamafile is stopped. Two lines
+   appear on the terminal (stderr): `Stopping llamafile "<name>" ...`
+   then `Stopped llamafile "<name>".` Adopted servers (started outside
+   pi) are left running silently.
 6. `/llamafiles`: prints the current state.
 
 ## Development

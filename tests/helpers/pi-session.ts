@@ -49,6 +49,12 @@ export interface PiHarness {
 	notifications: Notification[];
 	confirms: ConfirmRecord[];
 	statuses: Map<string, string | undefined>;
+	/**
+	 * Lines the extension's session_shutdown handler wrote via its
+	 * stderr-progress channel. Captured by an in-process override the
+	 * harness installs on globalThis; see index.ts writeShutdownProgress.
+	 */
+	stderr: string[];
 	setModel(providerName: string, modelId: string): Promise<boolean>;
 	getCurrentModel(): { provider: string; id: string } | undefined;
 	/** Pid of the llamafile process the supervisor is currently tracking, if any. */
@@ -83,6 +89,14 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 	const notifications: Notification[] = [];
 	const confirms: ConfirmRecord[] = [];
 	const statuses = new Map<string, string | undefined>();
+	const stderr: string[] = [];
+
+	// Capture the extension's stderr-progress lines without polluting the
+	// real process.stderr (which would confuse vitest's reporter).
+	(globalThis as { __llamafilesWriteShutdownProgress?: (s: string) => void })
+		.__llamafilesWriteShutdownProgress = (line: string) => {
+		stderr.push(line);
+	};
 
 	const uiContext: ExtensionUIContext = {
 		select: async (_title, options) => options[0],
@@ -157,6 +171,7 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 		notifications,
 		confirms,
 		statuses,
+		stderr,
 		async setModel(providerName, modelId) {
 			const model = modelRegistry.find(providerName, modelId);
 			if (!model) {
@@ -235,6 +250,8 @@ export async function createPiHarness(options: HarnessOptions): Promise<PiHarnes
 			}
 			if (originalHome === undefined) delete process.env.HOME;
 			else process.env.HOME = originalHome;
+			delete (globalThis as { __llamafilesWriteShutdownProgress?: (s: string) => void })
+				.__llamafilesWriteShutdownProgress;
 		},
 	};
 }

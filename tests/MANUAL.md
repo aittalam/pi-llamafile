@@ -86,19 +86,23 @@ item, file a regression note before considering the release green.
 - [ ] No prompt; footer clears.
 - [ ] `lsof -ti tcp:<A's port>` is empty.
 
-### Quit prompt — Yes (§11.5)
+### Quit with visible progress (§11.5)
 
 - [ ] Start a llamafile model. Quit pi via `Ctrl+D` or `/quit`.
-- [ ] The confirm dialog appears with title "Stop llamafile?" and a
-      message including the pid.
-- [ ] Press Enter (or pick "Yes"). Pi exits, and `lsof -ti tcp:<port>` is
-      empty afterward.
+- [ ] After the TUI clears, two lines appear on the terminal (stderr):
+      ```
+      Stopping llamafile "<name>" (pid <N>)...
+      Stopped llamafile "<name>".
+      ```
+- [ ] `lsof -ti tcp:<port>` is empty afterward.
+- [ ] If your model is slow to shut down (>5s of SIGTERM), the second
+      line reads `Stopped llamafile "<name>" (forced after 5s).` instead.
+      (Hard to trigger with the typical llamafile; skip unless you have
+      a model that intentionally ignores SIGTERM.)
 
-### Quit prompt — No (§11.5)
-
-- [ ] Same setup, but pick "No".
-- [ ] Pi exits, and `lsof -ti tcp:<port>` still returns the model's pid.
-      Clean up manually: `kill $(lsof -ti tcp:<port>)`.
+> No confirm dialog is shown on quit. See SPECS.md §5.6.2 for the
+> "Why no confirm?" note — pi's interactive mode tears down the TUI
+> before `session_shutdown` fires, so a dialog cannot render.
 
 ### Reload no prompt (§11.5a)
 

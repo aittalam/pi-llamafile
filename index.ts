@@ -33,7 +33,33 @@ interface ModelLike {
 }
 
 const STATUS_KEY = "llamafiles";
-const SHUTDOWN_PROMPT_TIMEOUT_MS = 10_000;
+// Matches LlamafileSupervisor's default `stopGraceMs`; if we wait longer
+// than this for stop() to resolve, the supervisor escalated to SIGKILL.
+const STOP_GRACE_MS = 5_000;
+
+/**
+ * Write a line of progress text to stderr.
+ *
+ * Used only by the shutdown handler. We bypass `ctx.ui` because pi's
+ * interactive mode tears down the TUI before `session_shutdown` fires —
+ * the UI cannot render notifications by then. Stderr is in cooked mode
+ * post-teardown and is visible to the user in interactive mode; in RPC
+ * mode it is separate from the JSONL stdout channel and does not pollute
+ * the protocol.
+ *
+ * Visible for tests via the OPT_OUT env var (so test suites can capture
+ * deterministically by overriding writeShutdownProgress in our own code
+ * path). The override is set by the SDK harness.
+ */
+function writeShutdownProgress(line: string): void {
+	const override = (globalThis as { __llamafilesWriteShutdownProgress?: (s: string) => void })
+		.__llamafilesWriteShutdownProgress;
+	if (override) {
+		override(line);
+		return;
+	}
+	process.stderr.write(`${line}\n`);
+}
 
 export default function llamafilesExtension(pi: ExtensionAPI): void {
 	const { provider, warnings } = loadConfig(getAgentDir());
@@ -201,52 +227,30 @@ export default function llamafilesExtension(pi: ExtensionAPI): void {
 		// instance can re-adopt via session_start.
 		if (event.reason !== "quit") {
 			ctx.ui.setStatus(STATUS_KEY, undefined);
-			// Drop tracking without stopping the process.
 			supervisor.detach();
 			return;
 		}
 
-		// Adopted processes: never stop, never prompt.
+		// Adopted processes: never stop, no progress lines (we are not the
+		// owner of that process).
 		if (rec.adopted) {
 			ctx.ui.setStatus(STATUS_KEY, undefined);
 			supervisor.detach();
 			return;
 		}
 
+		// Owned process on quit: always stop. We cannot prompt here — pi's
+		// interactive mode tears down the TUI before session_shutdown fires
+		// (see NOTES.md). Write visible progress to stderr instead so the
+		// user knows what is happening during the wait.
 		const model = byId.get(rec.modelId);
 		const name = model?.name ?? rec.modelId;
-
-		// In headless modes (no UI), default to stopping.
-		if (!ctx.hasUI) {
-			await supervisor.stop();
-			ctx.ui.setStatus(STATUS_KEY, undefined);
-			return;
-		}
-
-		// Confirm with timeout via AbortSignal (P.0 finding #3).
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), SHUTDOWN_PROMPT_TIMEOUT_MS);
-		let confirmed = false;
-		let timedOut = false;
-		try {
-			confirmed = await ctx.ui.confirm(
-				messages.stopOnQuitTitle,
-				messages.stopOnQuitBody(name, rec.pid),
-				{ signal: controller.signal },
-			);
-		} catch {
-			// Some implementations may throw on abort.
-		} finally {
-			clearTimeout(timer);
-			if (controller.signal.aborted) timedOut = true;
-		}
-
-		if (confirmed || timedOut) {
-			await supervisor.stop();
-		} else {
-			ctx.ui.notify(messages.leftRunning(name), "info");
-			supervisor.detach();
-		}
+		const startedAt = Date.now();
+		writeShutdownProgress(messages.stoppingOnQuit(name, rec.pid));
+		await supervisor.stop();
+		const elapsedMs = Date.now() - startedAt;
+		const forced = elapsedMs >= STOP_GRACE_MS;
+		writeShutdownProgress(messages.stoppedOnQuit(name, forced));
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
 

@@ -9,7 +9,6 @@ export const messages = {
 	alreadyRunning: (name: string) => `Already running: ${name}`,
 	adopted: (name: string, port: number) => `Adopted existing ${name} on port ${port}`,
 	ready: (name: string) => `${name} is ready`,
-	leftRunning: (name: string) => `Left ${name} running`,
 	startingStatus: (name: string) => `Starting ${name}...`,
 	runningStatus: (name: string) => `${name} running`,
 	startFailed: (name: string, reason: string, logPath: string | null) =>
@@ -22,9 +21,12 @@ export const messages = {
 		`Port ${port} is in use by a different server (advertises "${otherId}"). Stop it and start ${name}?`,
 	foreignServerInstructions: (port: number, name: string) =>
 		`Free port ${port} (e.g., \`kill $(lsof -t -i:${port})\`) and re-select ${name}.`,
-	stopOnQuitTitle: "Stop llamafile?",
-	stopOnQuitBody: (name: string, pid: number | null) =>
-		`${name} is still running (pid ${pid ?? "?"}). Stop it?`,
+	stoppingOnQuit: (name: string, pid: number | null) =>
+		`Stopping llamafile "${name}" (pid ${pid ?? "?"})...`,
+	stoppedOnQuit: (name: string, forced: boolean) =>
+		forced
+			? `Stopped llamafile "${name}" (forced after 5s).`
+			: `Stopped llamafile "${name}".`,
 	statusNothing: "No llamafile server is running",
 	statusRunning: (name: string, modelId: string, port: number, pid: number | null, status: "starting" | "ready", adopted: boolean) =>
 		`Running: ${name} (id=${modelId}, port=${port}, pid=${pid ?? (adopted ? "adopted" : "?")}, status=${status})`,

@@ -56,7 +56,7 @@ async function startExternalFake(id: string, p: number): Promise<ChildProcess> {
 }
 
 describe("§11.10 quit with adopted record", () => {
-	it("does not prompt and does not stop the adopted server", async () => {
+	it("does not stop the adopted server and writes nothing to stderr", async () => {
 		external = await startExternalFake("adopt-model", port);
 		const externalPid = external.pid!;
 		harness = await createPiHarness({ tempHome: home });
@@ -64,9 +64,12 @@ describe("§11.10 quit with adopted record", () => {
 		await harness.setModel("llamafiles", "adopt-model");
 		await waitFor(() => harness.notifications.some((n) => /adopted/i.test(n.message)), 5_000);
 
-		const confirmsBefore = harness.confirms.length;
+		const stderrBefore = harness.stderr.length;
 		await harness.emitShutdown("quit");
-		expect(harness.confirms.length).toBe(confirmsBefore); // no prompt
+
+		// No progress lines were emitted; this is an adopted process.
+		expect(harness.stderr.length).toBe(stderrBefore);
+		// External process is still alive — we never stop adopted processes.
 		expect(harness.processAlive(externalPid)).toBe(true);
 	});
 });
